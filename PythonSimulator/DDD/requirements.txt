@@ -1,0 +1,18 @@
+# Cœur numérique
+numpy>=1.24
+scipy>=1.10
+
+# Visualisation 2D (matplotlib) et plots embarqués dans Qt
+matplotlib>=3.7
+
+# UI desktop native temps réel (recommandée)
+PyQt6>=6.5
+pyvista>=0.43
+pyvistaqt>=0.11
+
+# UI web alternative (pour partager un lien)
+plotly>=5.18
+streamlit>=1.30
+
+# Tests
+pytest>=7.4
