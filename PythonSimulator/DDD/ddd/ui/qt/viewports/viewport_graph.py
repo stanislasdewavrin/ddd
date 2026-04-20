@@ -101,18 +101,12 @@ class ViewportGraph(Viewport):
         field = self._extract(sim.state).ravel().astype(np.float64)
         n = positions.shape[0]
 
-        # Nuage de points (nœuds).
-        # IMPORTANT : on déclare explicitement les cellules `verts` pour
-        # que chaque point soit bien rendu comme un sommet indépendant.
-        # Format PyVista : [1, i0, 1, i1, 1, i2, ...].
-        verts = np.empty(2 * n, dtype=np.int64)
-        verts[0::2] = 1
-        verts[1::2] = np.arange(n, dtype=np.int64)
-
-        self.node_mesh = pv.PolyData()
-        self.node_mesh.points = positions
-        self.node_mesh.verts = verts
-        self.node_mesh["field"] = field
+        # Diagonale de la bbox, utile pour dimensionner les sphères.
+        bbox_min = positions.min(axis=0)
+        bbox_max = positions.max(axis=0)
+        bbox_diag = float(np.linalg.norm(bbox_max - bbox_min))
+        if bbox_diag < 1e-12:
+            bbox_diag = 1.0
 
         # Amplitude colorimétrique : évite un clim dégénéré quand tout
         # le champ vaut zéro au premier frame.
@@ -121,31 +115,9 @@ class ViewportGraph(Viewport):
             fmax = fmin + 1e-6
         self._clim = (fmin, fmax)
 
-        # On rend les nœuds comme de PETITS CERCLES PLATS (pas des sphères
-        # 3D). Deux raisons :
-        #   1) avec un cmap « viridis » sur fond sombre, le côté ombré d'une
-        #      sphère à δ≈0 devient quasi noir → on ne voit plus rien.
-        #   2) un cercle plat coloré directement par le cmap (lighting=False,
-        #      ambient=1) reste visible même au minimum du colormap.
-        # La combinaison render_points_as_spheres=True + lighting=False donne
-        # un joli disque rond, contrairement à render_points_as_spheres=False
-        # qui produit des carrés pixelisés dans VTK.
-        self.node_actor = self.plotter.add_mesh(
-            self.node_mesh,
-            style="points",                 # force le rendu en points
-            scalars="field",
-            cmap="plasma",                  # plus lisible sur fond sombre
-            point_size=self._point_size,
-            render_points_as_spheres=True,
-            lighting=False,                 # couleur cmap directe, sans ombre
-            ambient=1.0,
-            diffuse=0.0,
-            specular=0.0,
-            clim=self._clim,
-            scalar_bar_args={"title": self._field_name},
-        )
-
-        # Arêtes (lignes)
+        # -------------------------------------------------------------
+        # 1) Arêtes (rendues EN PREMIER pour être en dessous des nœuds)
+        # -------------------------------------------------------------
         try:
             i_edges, j_edges = sim.grid.edges()
         except NotImplementedError:
@@ -164,7 +136,6 @@ class ViewportGraph(Viewport):
         else:
             self.edge_mesh = None
 
-        # Masquer les arêtes par défaut si le graphe est trop dense
         show_edges = self.show_edges.isChecked()
         if sim.grid.n_nodes > self.MAX_NODES_WITH_EDGES:
             show_edges = False
@@ -179,18 +150,69 @@ class ViewportGraph(Viewport):
                 lighting=False,
             )
 
-        # Cadre de la boîte englobante pour toujours voir OÙ on regarde,
-        # même si les points sont très petits ou très sombres.
+        # -------------------------------------------------------------
+        # 2) Nœuds en GLYPHS SPHÈRES (géométrie explicite, rendu garanti)
+        # -------------------------------------------------------------
+        # Les point sprites VTK sont capricieux selon les drivers OpenGL.
+        # On utilise de vraies géométries sphériques dupliquées à chaque
+        # position : c'est un peu plus lourd mais totalement fiable.
+        # Au-delà de ~50k nœuds on retombe sur un rendu points plats.
+        source = pv.PolyData(positions)
+        source["field"] = field
+        self._node_source = source  # pour update_frame
+
+        if n <= 50_000:
+            radius = max(bbox_diag / 80.0, 1e-3) * (self._point_size / 12.0)
+            sphere_geom = pv.Sphere(
+                radius=radius,
+                theta_resolution=10,
+                phi_resolution=10,
+            )
+            self.node_mesh = source.glyph(
+                orient=False, scale=False, geom=sphere_geom,
+            )
+            self.node_actor = self.plotter.add_mesh(
+                self.node_mesh,
+                scalars="field",
+                cmap="cool",
+                clim=self._clim,
+                show_scalar_bar=True,
+                scalar_bar_args={"title": self._field_name},
+            )
+            self._node_render_mode = "glyph"
+        else:
+            # Fallback grosses grilles : points plats (moins fiable mais
+            # le seul moyen raisonnable pour >50k nœuds).
+            self.node_mesh = source
+            self.node_actor = self.plotter.add_mesh(
+                self.node_mesh,
+                style="points",
+                scalars="field",
+                cmap="cool",
+                point_size=self._point_size,
+                render_points_as_spheres=True,
+                clim=self._clim,
+                show_scalar_bar=True,
+                scalar_bar_args={"title": self._field_name},
+            )
+            self._node_render_mode = "points"
+
+        # -------------------------------------------------------------
+        # 3) Cadre de la boîte englobante
+        # -------------------------------------------------------------
         try:
             outline = pv.PolyData(positions).outline()
             self.plotter.add_mesh(outline, color="#555555", line_width=1)
         except Exception:
             pass
 
-        # Calibre la caméra et les plans de clipping sur le bbox complet.
-        # `reset_camera` seul ne suffit pas : si le widget n'est pas encore
-        # mappé à l'écran, les plans de clipping restent par défaut et
-        # peuvent rogner tous les points. On force donc les deux.
+        # Log diagnostic
+        print(
+            f"[ViewportGraph] n_nodes={n} n_edges={len(i_edges)} "
+            f"mode={self._node_render_mode} "
+            f"field=[{fmin:.3g}, {fmax:.3g}] bbox_diag={bbox_diag:.3g}"
+        )
+
         self.plotter.reset_camera()
         try:
             self.plotter.reset_camera_clipping_range()
