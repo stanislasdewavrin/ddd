@@ -3,7 +3,9 @@ numpy>=1.24
 scipy>=1.10
 
 # Visualisation 2D (matplotlib) et plots embarqués dans Qt
-matplotlib>=3.7
+# On pin >=3.9 car matplotlib.backends.registry (utilisé à l'import) a été
+# ajouté en 3.9. Les versions <3.9 cassent les backends récents de PyQt6.
+matplotlib>=3.9,<4.0
 
 # UI desktop native temps réel (recommandée)
 PyQt6>=6.5

@@ -59,15 +59,24 @@ if errorlevel 1 (
 )
 
 REM ----- Installer les dependances si necessaire -----------------------
-python -c "import PyQt6, pyvista, pyvistaqt, numpy, matplotlib" 2>nul
+REM Check profond : on importe aussi les sous-modules qui cassent le plus
+REM souvent en cas d'install corrompue (matplotlib.backends.registry p.ex.).
+python -c "import PyQt6, pyvista, pyvistaqt, numpy; import matplotlib.pyplot; from matplotlib.backends import backend_registry" 2>nul
 if errorlevel 1 (
     echo [2/3] Installation des dependances - 2-5 minutes la premiere fois...
     python -m pip install --upgrade pip --quiet
-    python -m pip install -r requirements.txt
+    REM --no-cache-dir : evite de reutiliser un wheel corrompu depuis le
+    REM cache pip (ex: matplotlib.backends.registry manquant).
+    python -m pip install --no-cache-dir -r requirements.txt
     if errorlevel 1 (
-        echo [ERREUR] Echec de l'installation.
-        pause
-        exit /b 1
+        echo [ERREUR] Echec de l'installation. Tentative de reinstallation forcee...
+        python -m pip cache purge
+        python -m pip install --force-reinstall --no-cache-dir -r requirements.txt
+        if errorlevel 1 (
+            echo [ERREUR] Echec apres reinstallation forcee.
+            pause
+            exit /b 1
+        )
     )
     echo       OK
     echo.

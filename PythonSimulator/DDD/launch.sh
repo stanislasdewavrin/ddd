@@ -66,13 +66,15 @@ fi
 source .venv/bin/activate
 
 # ----- Installation des dépendances --------------------------------
-if python -c "import PyQt6, pyvista, pyvistaqt, numpy, matplotlib" 2>/dev/null; then
+if python -c "import PyQt6, pyvista, pyvistaqt, numpy; import matplotlib.pyplot; from matplotlib.backends import backend_registry" 2>/dev/null; then
     echo "[2/3] Dépendances déjà installées."
     echo
 else
     echo "[2/3] Installation des dépendances — 2 à 5 minutes la première fois..."
     python -m pip install --upgrade pip --quiet
-    python -m pip install -r requirements.txt
+    # --no-cache-dir : évite de réutiliser un wheel corrompu (ex : matplotlib
+    # avec registry.py manquant à cause d'un download interrompu).
+    python -m pip install --no-cache-dir -r requirements.txt
     echo "      OK"
     echo
 fi
