@@ -2,7 +2,7 @@
 
 Design
 ------
-* Un seul ``QTimer`` à ~30 fps pilote toute la simulation.
+* Un seul ``QTimer`` à ~120 fps pilote toute la simulation.
 * À chaque tick, le :class:`Simulator` avance de N pas (``steps_per_frame``)
   puis chaque viewport actif appelle ``update_frame(sim)``.
 * Les viewports sont regroupés dans un ``QTabWidget`` pour basculer entre
@@ -130,7 +130,10 @@ class MainWindow(QMainWindow):
         # Timer temps réel
         # ------------------------------------------------------------------
         self.timer = QTimer(self)
-        self.timer.setInterval(33)  # ~30 fps
+        # QTimer est en millisecondes (précision entière). 8 ms = 125 Hz,
+        # aussi proche de 120 fps qu'on peut sans passer à Qt::PreciseTimer
+        # + timer natif haute résolution.
+        self.timer.setInterval(8)  # ~125 fps (8.33 ms ≈ 120 Hz)
         self.timer.timeout.connect(self._frame)
 
         # Setup initial des viewports : on diffère APRÈS le premier affichage,

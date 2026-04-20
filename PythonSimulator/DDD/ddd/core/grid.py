@@ -562,16 +562,64 @@ class TetrahedralGrid(Grid):
     # -------------- positions 3D --------------
 
     def positions(self) -> np.ndarray:
-        """Positions 3D des nœuds — A sur une grille cubique entière,
-        B décalé de (0.25, 0.25, 0.25) par convention (diamant)."""
+        """Positions 3D — sous-réseaux FCC interpénétrés (structure diamant).
+
+        Pour obtenir des tétraèdres **réguliers** (les 6 angles inter-
+        liaisons tous égaux à arccos(-1/3) ≈ 109.47°), il faut que A
+        soit un réseau **FCC** (cubique à faces centrées), pas cubique
+        simple. C'est la structure exacte du diamant / Si cristallin.
+
+        Construction
+        ------------
+        Le sous-réseau A est engendré par les trois vecteurs primitifs
+        FCC (de longueur √2, 60° deux-à-deux) ::
+
+            a = (1, 1, 0)    b = (1, 0, 1)    c = (0, 1, 1)
+
+        A[i, j, k] = i·a + j·b + k·c. Le sous-réseau B est décalé
+        uniformément de ``D = (a + b + c) / 4 = (½, ½, ½)``.
+
+        Vérification — les 4 liaisons depuis A[i,j,k] ::
+
+            bond₀ = D         − 0       = ( ½,  ½,  ½)
+            bond₁ = D         − a       = (-½, -½,  ½)
+            bond₂ = D         − b       = (-½,  ½, -½)
+            bond₃ = D         − c       = ( ½, -½, -½)
+
+        Toutes de norme √(3)/2. Leurs **6 produits scalaires** valent
+        tous −¼, donc les 6 angles valent tous arccos(-1/3) — c'est
+        bien le tétraèdre régulier.
+
+        Préservation de la topologie
+        ----------------------------
+        L'adjacence (qui-est-connecté-à-qui) ne change pas : seule
+        l'incorporation géométrique est modifiée. :meth:`edges` et
+        :meth:`compute_net_flux` continuent de fonctionner sans
+        modification, le flux réparti reste conservatif.
+        """
         N = self.size
+        # Vecteurs primitifs FCC (longueur √2, angles mutuels de 60°).
+        a = np.array([1.0, 1.0, 0.0])
+        b = np.array([1.0, 0.0, 1.0])
+        c = np.array([0.0, 1.0, 1.0])
+        # Décalage B = A + (a+b+c)/4 = (0.5, 0.5, 0.5) — voir docstring.
+        d_offset = (a + b + c) / 4.0
+
         i, j, k = np.meshgrid(
             np.arange(N), np.arange(N), np.arange(N), indexing="ij"
         )
-        pos_a = np.stack([i.ravel(), j.ravel(), k.ravel()], axis=1).astype(
-            np.float64
+        # P_A(i,j,k) = i·a + j·b + k·c — combinaison des vecteurs FCC.
+        # (i_flat, j_flat, k_flat) : shape (N³,). On construit la
+        # matrice (N³, 3) sans boucle Python.
+        ii = i.ravel().astype(np.float64)
+        jj = j.ravel().astype(np.float64)
+        kk = k.ravel().astype(np.float64)
+        pos_a = (
+            ii[:, None] * a[None, :]
+            + jj[:, None] * b[None, :]
+            + kk[:, None] * c[None, :]
         )
-        pos_b = pos_a + 0.25
+        pos_b = pos_a + d_offset[None, :]
         return np.concatenate([pos_a, pos_b], axis=0)
 
     def center_indices(self) -> Tuple[int, ...]:

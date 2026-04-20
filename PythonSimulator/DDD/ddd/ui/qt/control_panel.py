@@ -509,13 +509,22 @@ class ControlPanel(QWidget):
             return
         model = cls()
         self.sim.model = model
-        # Met à jour l'état du bouton evolve_phi
+        # Met à jour l'état des contrôles dépendants du modèle :
+        # les modèles de référence statiques (Newton, GR) n'ont ni
+        # ``evolve_phi`` ni ``transfer_mode``, il faut donc griser
+        # les widgets correspondants pour éviter une UI trompeuse.
         evolve = bool(getattr(model, "evolve_phi", False))
         self._updating = True
         try:
             self.evolve_phi_btn.setChecked(evolve)
             self._update_phi_btn_text(evolve)
             self.evolve_phi_btn.setEnabled(hasattr(model, "evolve_phi"))
+
+            mode = getattr(model, "transfer_mode", "multi")
+            idx = self.transfer_combo.findText(mode)
+            if idx >= 0:
+                self.transfer_combo.setCurrentIndex(idx)
+            self.transfer_combo.setEnabled(hasattr(model, "transfer_mode"))
         finally:
             self._updating = False
         self.model_changed.emit(model)
