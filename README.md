@@ -1,26 +1,36 @@
 # Discrete Dynamic Drainage — Physics Simulations
 
-A collection of interactive React simulations exploring **DDD (Discrete Dynamic Drainage)** — a discrete lattice theory in which classical mechanics, gravity, electromagnetism, quantum behaviour, inertia and proper time are meant to emerge from a single set of local rules.
+Interactive simulations exploring **DDD (Discrete Dynamic Drainage)** — a discrete lattice theory in which classical mechanics, gravity, electromagnetism, quantum behaviour, inertia and proper time are meant to emerge from a single set of local rules.
 
-Every simulation is a self-contained `.jsx` file that renders a single React component and runs in the browser without any external framework beyond React.
+The repository ships two complementary simulators:
+
+- **`SimuReact/`** — a collection of self-contained React (`.jsx`) scenes, each focused on one physical effect, runnable in any modern browser.
+- **`PythonSimulator/`** — a full Python engine (`ddd/` package) with a PyQt6 + PyVista real-time explorer, a Streamlit web UI, and a pytest suite validating the theoretical invariants.
 
 ## Repository layout
 
 ```
 DDD/
-└── SimuReact/
-    ├── core/                    Shared lattice primitive
-    ├── drainage/                Scalar drainage in the 2D lattice
-    ├── gravity/                 GR comparisons (Schwarzschild, etc.)
-    ├── electromagnetism/        XY-field vortices, Coulomb law, Zn lattice
-    ├── gravity-em-coupling/     Coupling of R (drainage) and α (XY field)
-    ├── quantum/                 Wave packets, double slit, photon↔particle
-    ├── inertia-memory/          Directional memory and emergent inertia
-    ├── spin-statistics/         Boson/fermion discriminant tests
-    └── proper-time/             Emergent proper time from asynchronous ticks
+├── SimuReact/                  Browser-side React simulations (.jsx)
+│   ├── core/                   Shared lattice primitive
+│   ├── drainage/               Scalar drainage in the 2D lattice
+│   ├── gravity/                GR comparisons (Schwarzschild, etc.)
+│   ├── electromagnetism/       XY-field vortices, Coulomb law, Zn lattice
+│   ├── gravity-em-coupling/    Coupling of R (drainage) and α (XY field)
+│   ├── quantum/                Wave packets, double slit, photon↔particle
+│   ├── inertia-memory/         Directional memory and emergent inertia
+│   ├── spin-statistics/        Boson/fermion discriminant tests
+│   └── proper-time/            Emergent proper time from asynchronous ticks
+└── PythonSimulator/DDD/        Python engine + Qt/Streamlit UI + tests
+    ├── ddd/core/               Grid, fields, local rules, simulation loop
+    ├── ddd/scenarios/          Source / moving mass / custom initial conditions
+    ├── ddd/models/             DDD lattice model + Newton baseline
+    ├── ddd/visualizers/        2D / 3D / micro-meso-macro views
+    ├── ddd/ui/                 PyQt6 + PyVista desktop, Streamlit web UI
+    └── tests/                  Conservation, budget law, radial profile
 ```
 
-Each simulation lives in its own subfolder and shares its folder name. Older versions (when kept) live inside a `versions/` subfolder.
+Each React simulation lives in its own subfolder and shares its folder name. Older versions (when kept) live inside a `versions/` subfolder.
 
 ## Simulations by theme
 
@@ -72,7 +82,7 @@ Each simulation lives in its own subfolder and shares its folder name. Older ver
 
 - **proper-time** — asynchronous lattice updates; proper time dτ/dt ≈ √χ_local emerges from purely local rules, with GPS/ISS/Mercury/pulsar presets.
 
-## Running a simulation
+## Running a React simulation
 
 Each file is a standalone default-exporting React component using only `react` + hooks (`useState`, `useEffect`, `useRef`, `useCallback`). It expects a modern JSX build setup. The fastest way to try one:
 
@@ -85,6 +95,28 @@ npm run dev
 ```
 
 Each `.jsx` file can also be pasted into any React sandbox (CodeSandbox, StackBlitz, a local Next.js page, etc.).
+
+## Running the Python simulator
+
+The Python engine lives in `PythonSimulator/DDD/` and ships two UIs:
+
+- **Desktop explorer** (`PyQt6` + `PyVista`) — real-time simulation with interactive 3D iso-surfaces, 2D slice, live log-log radial fit, time series and micro view. Parameters are editable on the fly with no reset needed.
+- **Web UI** (`Streamlit`) — lightweight alternative for sharing a link or running batch scenarios.
+
+```bash
+cd PythonSimulator/DDD
+python -m venv .venv
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+python -m ddd.ui.desktop                # real-time desktop (PyQt6 + PyVista)
+# or
+streamlit run ddd/ui/app.py             # browser UI
+
+pytest tests/ -v                        # validate the theoretical invariants
+```
+
+Launcher scripts are provided for convenience: `launch.bat` / `launch.sh` (desktop) and `launch-web.bat` / `launch-web.sh` (Streamlit). The architecture is deliberately orthogonal — grid / scenario / model / visualizer compose freely, and a new scenario or visualizer is added by subclassing the relevant base class in `ddd/scenarios/` or `ddd/visualizers/`. See `PythonSimulator/DDD/README.md` for the extension guide.
 
 ## Notes
 
