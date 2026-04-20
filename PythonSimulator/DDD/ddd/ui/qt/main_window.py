@@ -353,16 +353,26 @@ class MainWindow(QMainWindow):
 
     def _on_scenario_changed(self, scenario) -> None:
         self.sim.scenario = scenario
-        # Le scénario ne modifie pas la grille, pas de re-setup.
+        # Pas de re-setup (la grille ne change pas) mais on rafraîchit
+        # le viewport pour que l'effet du nouveau scénario soit visible
+        # immédiatement même en pause.
+        self._update_all_viewports()
+        self._refresh_status()
 
     def _on_model_changed(self, model) -> None:
         self.sim.model = model
+        # Idem : modèle physique différent → on rafraîchit pour
+        # recalculer le champ affiché sans attendre le prochain tick.
+        self._update_all_viewports()
+        self._refresh_status()
 
     def _on_params_changed(self) -> None:
         """Les paramètres physiques (κ, α, F_max, R_min...) ont changé."""
         # Les paramètres sont partagés par référence via sim.state.params,
-        # donc pas d'action à faire ici. La prochaine frame les utilisera.
-        pass
+        # donc le core les utilise déjà. On force quand même un refresh
+        # visuel pour que l'utilisateur voie l'effet immédiatement en
+        # pause (sinon il faut attendre la prochaine frame de la timer).
+        self._update_all_viewports()
 
     def _on_focus_viewport(self, title: str) -> None:
         """Sélectionne l'onglet dont le titre correspond (match partiel)."""

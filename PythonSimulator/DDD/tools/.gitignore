@@ -1,0 +1,5 @@
+# L'exe nvidiaProfileInspector est telecharge au premier lancement
+# par launch.bat (source officielle : github.com/Orbmu2k/nvidiaProfileInspector).
+# On ne le versionne pas, on le fetch dynamiquement.
+nvidiaProfileInspector.exe
+*.zip
