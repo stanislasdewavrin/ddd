@@ -3,13 +3,16 @@
 Objectif
 --------
 À l'échelle **microscopique**, on veut voir la structure sous-jacente :
-les nœuds comme sphères et les voisinages comme lignes. Les nœuds sont
+les nœuds comme sprites et les voisinages comme lignes. Les nœuds sont
 colorés par la valeur locale du champ (δ, χ ou R). Les arêtes sont
 grises pour rester lisibles.
 
 Rendu
 -----
-* Nœuds : nuage de points ``pv.PolyData`` avec ``render_points_as_spheres``.
+* Nœuds : ``pv.PolyData`` en ``style="points_gaussian"`` — 1 splat
+  gaussien par nœud, shader VTK dédié (``vtkPointGaussianMapper``). On
+  évite ``render_points_as_spheres`` qui est silencieusement non-
+  fonctionnel sur certains drivers Windows.
 * Arêtes : mesh de lignes ``pv.PolyData`` construit à partir de la
   liste retournée par ``grid.edges()``.
 
@@ -167,56 +170,78 @@ class ViewportGraph(Viewport):
             )
 
         # -------------------------------------------------------------
-        # 2) Nœuds en POINT SPRITES VTK (render_points_as_spheres)
+        # 2) Nœuds en POINT SPRITES (Gaussian splat)
         # -------------------------------------------------------------
-        # Rendu le plus performant : 1 GL_POINT par nœud, le shader VTK
-        # dessine un disque sphère-shadé. Respecte point_size en PIXELS,
-        # donc la taille à l'écran ne dépend pas de la densité du graphe.
-        # IMPORTANT : laisser le lighting par défaut (le shader impostor
-        # a besoin des normales Phong pour dessiner la bosse sphérique).
+        # ``style="points_gaussian"`` utilise ``vtkPointGaussianMapper`` :
+        # 1 splat gaussien par nœud, rendu via un shader dédié (pas le
+        # même chemin que ``render_points_as_spheres``, qui échoue sur
+        # certains drivers Windows). C'est un vrai sprite 2D, pas de
+        # géométrie par nœud → beaucoup plus léger que les glyphes
+        # triangulés (0 triangle par nœud au lieu de ~60).
+        # -------------------------------------------------------------
+        # ``scale_factor`` contrôle le rayon du splat en coordonnées monde.
+        # On le cale sur la distance typique inter-voisins pour obtenir une
+        # taille visuelle cohérente quelle que soit la topologie.
+        # -------------------------------------------------------------
+        try:
+            from scipy.spatial import cKDTree
+            tree = cKDTree(positions)
+            sample_n = min(500, n)
+            sample_idx = np.linspace(0, n - 1, sample_n, dtype=np.int64)
+            dists, _ = tree.query(positions[sample_idx], k=2)
+            nn_dist = float(np.median(dists[:, 1]))
+        except Exception:
+            nn_dist = bbox_diag / max(n ** (1 / 3), 1.0)
+        if nn_dist <= 1e-12:
+            nn_dist = bbox_diag / 100.0
+
+        # Slider milieu (12) ⇒ splat ≈ 0.35·nn_dist, bien visible sans
+        # recouvrement excessif. Max (30) ⇒ splats qui se chevauchent
+        # (volume dense) ; min (2) ⇒ points fins.
+        slider_factor = self._point_size / 12.0
+        splat_scale = nn_dist * 0.35 * slider_factor
+
         source = pv.PolyData(positions)
-        # Cellules VTK_VERTEX explicites : une par nœud, format
-        # [1, i0, 1, i1, ...]. PyVista est censé les créer
-        # automatiquement via ``pv.PolyData(positions)``, mais selon
-        # la version de VTK et la régularité de la grille (cubic 3D,
-        # notamment), elles peuvent manquer — et sans cellules,
-        # ``style="points"`` ne rend RIEN, même si les scalaires sont
-        # présents. Ce garde-fou évite le bug "la boîte s'affiche mais
-        # pas les nœuds".
         if source.n_cells != n:
             verts = np.empty(2 * n, dtype=np.int64)
             verts[0::2] = 1
             verts[1::2] = np.arange(n, dtype=np.int64)
             source.verts = verts
         source["field"] = field
+        if self._fade_at_equilibrium:
+            source["alpha"] = self._compute_alpha(sim.state, n)
         self._node_source = source
+        # En mode sprite, le mesh servant au rendu EST le mesh source
+        # (pas de glyph intermédiaire).
         self.node_mesh = source
 
-        # Arguments de base pour le rendu des nœuds.
+        # En mode ``points_gaussian``, PyVista passe ``point_size`` au
+        # ``vtkPointGaussianMapper.SetScaleFactor()`` — c'est donc un
+        # rayon en COORDONNÉES MONDE, pas en pixels. On passe directement
+        # ``splat_scale``.
         mesh_kwargs = dict(
-            style="points",
+            style="points_gaussian",
+            emissive=False,           # rendu opaque (disque) plutôt qu'additif
+            render_points_as_spheres=False,  # on laisse le Gaussian mapper seul
+            point_size=splat_scale,
             scalars="field",
             cmap="cool",
-            point_size=self._point_size,
-            render_points_as_spheres=True,
             clim=self._clim,
             show_scalar_bar=True,
             scalar_bar_args={"title": self._field_name},
+            lighting=False,           # splat plat, pas de shading Phong
         )
 
         # Opacité par nœud uniquement quand le fondu à l'équilibre est
-        # activé. Sinon on laisse l'opacité globale à 1 : PyVista normalise
-        # un tableau d'alpha homogène par (v - min)/(max - min), ce qui
-        # donne NaN si tous les alphas valent 1.0 et rend les nœuds
-        # invisibles. On évite ce piège en n'injectant le tableau alpha
-        # que quand il y a vraiment une variation utile.
+        # activé — sinon PyVista normalise un tableau homogène par
+        # (v - min)/(max - min), ce qui donne NaN et rend les nœuds
+        # invisibles.
         if self._fade_at_equilibrium:
-            source["alpha"] = self._compute_alpha(sim.state, n)
             mesh_kwargs["opacity"] = "alpha"
             mesh_kwargs["use_transparency"] = False
 
         self.node_actor = self.plotter.add_mesh(self.node_mesh, **mesh_kwargs)
-        self._node_render_mode = "points"
+        self._node_render_mode = "gaussian"
 
         # Depth peeling : rend correctement l'ordre Z des nœuds
         # semi-transparents (sinon artefacts de blending aléatoires).
@@ -241,6 +266,7 @@ class ViewportGraph(Viewport):
         print(
             f"[ViewportGraph] n_nodes={n} n_cells={source.n_cells} "
             f"n_edges={len(i_edges)} mode={self._node_render_mode} "
+            f"nn_dist={nn_dist:.3g} splat_scale={splat_scale:.3g} "
             f"field=[{fmin:.3g}, {fmax:.3g}] bbox_diag={bbox_diag:.3g} "
             f"fade={self._fade_at_equilibrium}"
         )
@@ -263,28 +289,22 @@ class ViewportGraph(Viewport):
             return
 
         # Mise à jour du champ scalaire sur le mesh des nœuds.
+        # En mode Gaussian splat, ``node_mesh`` et ``_node_source`` sont
+        # le même objet : 1 nœud source = 1 splat, aucune réplication.
         self._node_source["field"] = field
-        # Alpha par nœud : on ne met à jour l'array que si le fondu est
-        # actif (sinon on n'a pas passé opacity="alpha" à add_mesh et
-        # toucher à l'array ne sert à rien).
         if self._fade_at_equilibrium:
             alpha = self._compute_alpha(sim.state, self._node_source.n_points)
             self._node_source["alpha"] = alpha
-        else:
-            alpha = None
 
-        if self._node_render_mode == "glyph":
-            # En mode glyph, chaque nœud source est dupliqué sur les
-            # sommets d'une sphère. On réplique le scalaire du nœud
-            # source sur tous les sommets de sa sphère.
+        if self._node_render_mode == "glyph" and self.node_mesh is not self._node_source:
+            # (Legacy) si on retombait sur les glyphes 3D, il faudrait
+            # répliquer le scalaire sur chaque sommet des sphères.
             n_per_glyph = self.node_mesh.n_points // self._node_source.n_points
             self.node_mesh["field"] = np.repeat(field, n_per_glyph)
-            if alpha is not None:
-                self.node_mesh["alpha"] = np.repeat(alpha, n_per_glyph)
-        else:
-            self.node_mesh["field"] = field
-            if alpha is not None:
-                self.node_mesh["alpha"] = alpha
+            if self._fade_at_equilibrium:
+                self.node_mesh["alpha"] = np.repeat(
+                    self._node_source["alpha"], n_per_glyph
+                )
 
         # Ajuste les bornes de couleur (expansion progressive)
         fmin, fmax = float(field.min()), float(field.max()) + 1e-9
@@ -353,19 +373,16 @@ class ViewportGraph(Viewport):
         self.plotter.render()
 
     def _on_point_size_changed(self, value: int) -> None:
+        """Reconstruit le mesh au prochain update_frame.
+
+        En mode Gaussian splat, la taille visuelle vient du
+        ``scale_factor`` du mapper (coords monde). Plutôt que de patcher
+        l'actor à chaud, on force un rebuild complet : sans géométrie
+        par nœud, l'opération est quasi-gratuite.
+        """
         self._point_size = int(value)
-        # En mode glyph, la taille est bakée dans la géométrie des sphères :
-        # on force un rebuild complet au prochain update_frame. En mode
-        # points plats, on peut re-seter la taille directement.
-        if self._node_render_mode == "glyph":
-            self.node_mesh = None
-            self._node_source = None
-        elif self.node_actor is not None:
-            try:
-                self.node_actor.GetProperty().SetPointSize(self._point_size)
-                self.plotter.render()
-            except Exception:
-                pass
+        self.node_mesh = None
+        self._node_source = None
 
     # ------------------------------------------------------------------
     # Utilitaires
@@ -382,11 +399,16 @@ class ViewportGraph(Viewport):
         """Opacité par nœud.
 
         Si le fondu à l'équilibre est désactivé, renvoie un tableau de 1.
-        Sinon, utilise ``|δ| = |R - R₀|`` comme indicateur d'activité :
-        un nœud au repos (δ ≈ 0) devient presque transparent, laissant
-        voir à travers lui les phénomènes internes. La transformation
-        est une racine carrée (γ = 0.5) pour mettre en valeur les
-        petites déviations sans écraser les grandes.
+        Sinon, utilise ``|δ| = |R - R₀|`` comme indicateur d'activité.
+        Un nœud au repos (δ ≈ 0) devient **totalement transparent**, un
+        nœud actif reste opaque. La normalisation est par le 95ᵉ centile
+        de ``|δ|`` (pas le max) pour ne pas être dominée par un outlier
+        et laisser la plupart des nœuds actifs saturer à α = 1.
+
+        Pas de plancher : à 29k nœuds cubiques, même une opacité de 3 %
+        accumulée sur 15 couches formait un voile qui cachait les zones
+        drainées derrière. La transparence totale sur l'équilibre est
+        indispensable pour voir à travers le volume.
 
         Parameters
         ----------
@@ -407,16 +429,21 @@ class ViewportGraph(Viewport):
             return np.ones(n, dtype=np.float64)
 
         dev = np.abs(delta)
-        dev_max = float(dev.max())
-        if dev_max < 1e-12:
-            # Tout le champ est à l'équilibre : on laisse faiblement visible.
-            return np.full(n, 0.05, dtype=np.float64)
+        # 95ᵉ centile plutôt que max : si un seul nœud est très drainé,
+        # la normalisation par max rendrait tous les autres quasi-
+        # invisibles même s'ils ont une déviation significative. Le P95
+        # garantit qu'au moins 5 % des nœuds saturent à α = 1.
+        dev_ref = float(np.percentile(dev, 95))
+        if dev_ref < 1e-12:
+            # Tout le champ est à l'équilibre strict : tout transparent.
+            # (L'utilisateur devrait décocher le fondu pour voir le graphe.)
+            return np.zeros(n, dtype=np.float64)
 
-        # γ = 0.5 : √ rehausse les faibles déviations.
-        alpha = np.sqrt(dev / dev_max)
-        # Plancher à 3 % pour ne pas faire disparaître complètement
-        # le "fond" du graphe.
-        return np.clip(alpha, 0.03, 1.0)
+        # γ = 0.5 (√) : rehausse les déviations modérées, sans écraser
+        # les extrêmes. clip(0, 1) parce que les nœuds > P95 peuvent
+        # excéder la ref.
+        alpha = np.sqrt(np.clip(dev / dev_ref, 0.0, 1.0))
+        return alpha.astype(np.float64)
 
     def closeEvent(self, event):
         self.plotter.close()

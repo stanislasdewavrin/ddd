@@ -1,6 +1,6 @@
 # Discrete Dynamic Drainage — Physics Simulations
 
-A collection of interactive React simulations exploring **DDD (Discrete Dynamic Drainage)**, a discrete lattice theory from which classical mechanics, gravity, electromagnetism, quantum behaviour, inertia and proper time are aimed to emerge from a single set of local rules.
+A collection of interactive React simulations exploring **DDD (Discrete Dynamic Drainage)** — a discrete lattice theory in which classical mechanics, gravity, electromagnetism, quantum behaviour, inertia and proper time are meant to emerge from a single set of local rules.
 
 Every simulation is a self-contained `.jsx` file that renders a single React component and runs in the browser without any external framework beyond React.
 
@@ -9,7 +9,7 @@ Every simulation is a self-contained `.jsx` file that renders a single React com
 ```
 DDD/
 └── SimuReact/
-    ├── core/                    Fundamental lattice primitives
+    ├── core/                    Shared lattice primitive
     ├── drainage/                Scalar drainage in the 2D lattice
     ├── gravity/                 GR comparisons (Schwarzschild, etc.)
     ├── electromagnetism/        XY-field vortices, Coulomb law, Zn lattice
@@ -88,10 +88,12 @@ Each `.jsx` file can also be pasted into any React sandbox (CodeSandbox, StackBl
 
 ## Notes
 
-- The original simulations were authored in French; they have been translated to English for this public release.
+- The simulations were originally written in French and translated to English for this public release.
 - Physics constants (α, κ, F_MAX, …) are chosen CFL-safely (α < 0.25 for 4-neighbour diffusion) and kept consistent across simulations.
 - No numerical constant is tuned to match an observed value: the aim is always to let the quantitative law emerge from the local rules alone.
 
 — Stanislas Dewavrin, April 2026
+
+## Acknowledgements
 
 Big up to my fellow AI agents that did the heavy lifting, and to my friends and family that supported my crazy side quest ;)

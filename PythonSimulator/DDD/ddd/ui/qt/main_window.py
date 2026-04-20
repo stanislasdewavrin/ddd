@@ -372,3 +372,49 @@ class MainWindow(QMainWindow):
             if self.tabs.tabText(idx) == title:
                 self.tabs.setCurrentIndex(idx)
                 return
+
+    # ------------------------------------------------------------------
+    # Arrêt propre
+    # ------------------------------------------------------------------
+
+    def closeEvent(self, event):
+        """Libère proprement le contexte OpenGL des viewports PyVista.
+
+        Les warnings ``wglMakeCurrent failed in Clean(), error: 6`` sur
+        Windows viennent du fait que Qt détruit le widget natif (et donc
+        son HWND) avant que VTK n'ait pu faire son cleanup. VTK tente
+        alors un ``wglMakeCurrent`` sur une handle invalide et journalise
+        l'erreur.
+
+        Ordre correct :
+          1. Stopper le ``QTimer`` — sinon il peut déclencher ``render()``
+             pendant qu'on libère le contexte.
+          2. Appeler ``plotter.close()`` sur chaque viewport tant que
+             leur widget natif existe encore (cleanup VTK avec HWND
+             valide).
+          3. Laisser Qt faire son ``closeEvent`` par défaut.
+        """
+        try:
+            self.timer.stop()
+        except Exception:
+            pass
+
+        for vp in self.viewports:
+            plotter = getattr(vp, "plotter", None)
+            if plotter is None:
+                continue
+            try:
+                plotter.close()
+            except Exception:
+                pass
+            # Certaines versions de pyvistaqt exposent ``Finalize`` sur
+            # le render window : on le déclenche aussi pour relâcher les
+            # ressources GL avant destruction Qt.
+            try:
+                render_window = plotter.ren_win
+                if render_window is not None:
+                    render_window.Finalize()
+            except Exception:
+                pass
+
+        super().closeEvent(event)
