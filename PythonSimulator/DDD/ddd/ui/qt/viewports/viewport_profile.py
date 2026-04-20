@@ -69,8 +69,17 @@ class ViewportProfile(Viewport):
         )
         self.ax.set_xlabel("r (nœuds)", color="white")
         self.ax.set_ylabel(self._field_name, color="white")
+        # X en log (r > 0 toujours). Y en **symlog** pour δ : matplotlib
+        # autoscale_view lève `ValueError: Data has no positive values`
+        # sur une échelle log pure quand δ vaut 0 partout (tick 0, avant
+        # que la source ait injecté quoi que ce soit). Symlog est linéaire
+        # autour de 0 et logarithmique au-delà — visuellement équivalent
+        # à log pour les valeurs physiques d'intérêt (δ ≫ linthresh).
         self.ax.set_xscale("log")
-        self.ax.set_yscale("log" if self._field_name == "delta" else "linear")
+        if self._field_name == "delta":
+            self.ax.set_yscale("symlog", linthresh=1e-8)
+        else:
+            self.ax.set_yscale("linear")
         self.ax.legend(facecolor="#1a1a1a", edgecolor="white", labelcolor="white")
 
         # Garde le rayon max pour fixer une fois pour toutes l'échelle

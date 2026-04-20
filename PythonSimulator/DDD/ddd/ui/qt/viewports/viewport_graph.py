@@ -59,6 +59,18 @@ class ViewportGraph(Viewport):
         self.show_edges.toggled.connect(self._on_edges_toggled)
         controls.addWidget(self.show_edges)
 
+        # Fondu à l'équilibre : les nœuds où |δ| ≈ 0 deviennent presque
+        # transparents, ce qui permet de voir à travers les couches visibles
+        # vers les phénomènes internes (ondes, vortex, défauts…).
+        self.fade_eq = QCheckBox("Fondu à l'équilibre")
+        self.fade_eq.setChecked(False)
+        self.fade_eq.setToolTip(
+            "Atténue l'opacité des nœuds proches de R = R₀ pour voir "
+            "à travers le volume."
+        )
+        self.fade_eq.toggled.connect(self._on_fade_toggled)
+        controls.addWidget(self.fade_eq)
+
         controls.addWidget(QLabel("Taille des nœuds :"))
         self.point_slider = QSlider(Qt.Orientation.Horizontal)
         self.point_slider.setRange(2, 30)
@@ -82,12 +94,16 @@ class ViewportGraph(Viewport):
 
         # État
         self.node_mesh: Optional[pv.PolyData] = None
+        self._node_source: Optional[pv.PolyData] = None  # nœuds bruts (avant glyph)
+        self._node_render_mode: str = "glyph"            # "glyph" ou "points"
         self.edge_mesh: Optional[pv.PolyData] = None
         self.node_actor = None
         self.edge_actor = None
         self._field_name = "delta"
         self._point_size = 12
         self._clim: Optional[tuple] = None
+        self._fade_at_equilibrium = False
+        self._last_state = None  # référence pour recalculer l'alpha au toggle
 
     # ------------------------------------------------------------------
     # API viewport
@@ -151,51 +167,66 @@ class ViewportGraph(Viewport):
             )
 
         # -------------------------------------------------------------
-        # 2) Nœuds en GLYPHS SPHÈRES (géométrie explicite, rendu garanti)
+        # 2) Nœuds en POINT SPRITES VTK (render_points_as_spheres)
         # -------------------------------------------------------------
-        # Les point sprites VTK sont capricieux selon les drivers OpenGL.
-        # On utilise de vraies géométries sphériques dupliquées à chaque
-        # position : c'est un peu plus lourd mais totalement fiable.
-        # Au-delà de ~50k nœuds on retombe sur un rendu points plats.
+        # Rendu le plus performant : 1 GL_POINT par nœud, le shader VTK
+        # dessine un disque sphère-shadé. Respecte point_size en PIXELS,
+        # donc la taille à l'écran ne dépend pas de la densité du graphe.
+        # IMPORTANT : laisser le lighting par défaut (le shader impostor
+        # a besoin des normales Phong pour dessiner la bosse sphérique).
         source = pv.PolyData(positions)
+        # Cellules VTK_VERTEX explicites : une par nœud, format
+        # [1, i0, 1, i1, ...]. PyVista est censé les créer
+        # automatiquement via ``pv.PolyData(positions)``, mais selon
+        # la version de VTK et la régularité de la grille (cubic 3D,
+        # notamment), elles peuvent manquer — et sans cellules,
+        # ``style="points"`` ne rend RIEN, même si les scalaires sont
+        # présents. Ce garde-fou évite le bug "la boîte s'affiche mais
+        # pas les nœuds".
+        if source.n_cells != n:
+            verts = np.empty(2 * n, dtype=np.int64)
+            verts[0::2] = 1
+            verts[1::2] = np.arange(n, dtype=np.int64)
+            source.verts = verts
         source["field"] = field
-        self._node_source = source  # pour update_frame
+        self._node_source = source
+        self.node_mesh = source
 
-        if n <= 50_000:
-            radius = max(bbox_diag / 80.0, 1e-3) * (self._point_size / 12.0)
-            sphere_geom = pv.Sphere(
-                radius=radius,
-                theta_resolution=10,
-                phi_resolution=10,
-            )
-            self.node_mesh = source.glyph(
-                orient=False, scale=False, geom=sphere_geom,
-            )
-            self.node_actor = self.plotter.add_mesh(
-                self.node_mesh,
-                scalars="field",
-                cmap="cool",
-                clim=self._clim,
-                show_scalar_bar=True,
-                scalar_bar_args={"title": self._field_name},
-            )
-            self._node_render_mode = "glyph"
-        else:
-            # Fallback grosses grilles : points plats (moins fiable mais
-            # le seul moyen raisonnable pour >50k nœuds).
-            self.node_mesh = source
-            self.node_actor = self.plotter.add_mesh(
-                self.node_mesh,
-                style="points",
-                scalars="field",
-                cmap="cool",
-                point_size=self._point_size,
-                render_points_as_spheres=True,
-                clim=self._clim,
-                show_scalar_bar=True,
-                scalar_bar_args={"title": self._field_name},
-            )
-            self._node_render_mode = "points"
+        # Arguments de base pour le rendu des nœuds.
+        mesh_kwargs = dict(
+            style="points",
+            scalars="field",
+            cmap="cool",
+            point_size=self._point_size,
+            render_points_as_spheres=True,
+            clim=self._clim,
+            show_scalar_bar=True,
+            scalar_bar_args={"title": self._field_name},
+        )
+
+        # Opacité par nœud uniquement quand le fondu à l'équilibre est
+        # activé. Sinon on laisse l'opacité globale à 1 : PyVista normalise
+        # un tableau d'alpha homogène par (v - min)/(max - min), ce qui
+        # donne NaN si tous les alphas valent 1.0 et rend les nœuds
+        # invisibles. On évite ce piège en n'injectant le tableau alpha
+        # que quand il y a vraiment une variation utile.
+        if self._fade_at_equilibrium:
+            source["alpha"] = self._compute_alpha(sim.state, n)
+            mesh_kwargs["opacity"] = "alpha"
+            mesh_kwargs["use_transparency"] = False
+
+        self.node_actor = self.plotter.add_mesh(self.node_mesh, **mesh_kwargs)
+        self._node_render_mode = "points"
+
+        # Depth peeling : rend correctement l'ordre Z des nœuds
+        # semi-transparents (sinon artefacts de blending aléatoires).
+        if self._fade_at_equilibrium:
+            try:
+                self.plotter.enable_depth_peeling(number_of_peels=4)
+            except Exception:
+                pass
+
+        self._last_state = sim.state
 
         # -------------------------------------------------------------
         # 3) Cadre de la boîte englobante
@@ -208,9 +239,10 @@ class ViewportGraph(Viewport):
 
         # Log diagnostic
         print(
-            f"[ViewportGraph] n_nodes={n} n_edges={len(i_edges)} "
-            f"mode={self._node_render_mode} "
-            f"field=[{fmin:.3g}, {fmax:.3g}] bbox_diag={bbox_diag:.3g}"
+            f"[ViewportGraph] n_nodes={n} n_cells={source.n_cells} "
+            f"n_edges={len(i_edges)} mode={self._node_render_mode} "
+            f"field=[{fmin:.3g}, {fmax:.3g}] bbox_diag={bbox_diag:.3g} "
+            f"fade={self._fade_at_equilibrium}"
         )
 
         self.plotter.reset_camera()
@@ -221,16 +253,38 @@ class ViewportGraph(Viewport):
         self.plotter.render()
 
     def update_frame(self, sim: "Simulator") -> None:
-        if self.node_mesh is None:
+        if self.node_mesh is None or self._node_source is None:
             self.setup(sim)
             return
 
         field = self._extract(sim.state).ravel()
-        if self.node_mesh.n_points != field.size:
+        if self._node_source.n_points != field.size:
             self.setup(sim)
             return
 
-        self.node_mesh["field"] = field
+        # Mise à jour du champ scalaire sur le mesh des nœuds.
+        self._node_source["field"] = field
+        # Alpha par nœud : on ne met à jour l'array que si le fondu est
+        # actif (sinon on n'a pas passé opacity="alpha" à add_mesh et
+        # toucher à l'array ne sert à rien).
+        if self._fade_at_equilibrium:
+            alpha = self._compute_alpha(sim.state, self._node_source.n_points)
+            self._node_source["alpha"] = alpha
+        else:
+            alpha = None
+
+        if self._node_render_mode == "glyph":
+            # En mode glyph, chaque nœud source est dupliqué sur les
+            # sommets d'une sphère. On réplique le scalaire du nœud
+            # source sur tous les sommets de sa sphère.
+            n_per_glyph = self.node_mesh.n_points // self._node_source.n_points
+            self.node_mesh["field"] = np.repeat(field, n_per_glyph)
+            if alpha is not None:
+                self.node_mesh["alpha"] = np.repeat(alpha, n_per_glyph)
+        else:
+            self.node_mesh["field"] = field
+            if alpha is not None:
+                self.node_mesh["alpha"] = alpha
 
         # Ajuste les bornes de couleur (expansion progressive)
         fmin, fmax = float(field.min()), float(field.max()) + 1e-9
@@ -244,6 +298,7 @@ class ViewportGraph(Viewport):
             except Exception:
                 pass
 
+        self._last_state = sim.state
         self.plotter.render()
 
     # ------------------------------------------------------------------
@@ -253,7 +308,8 @@ class ViewportGraph(Viewport):
     def _on_field_changed(self, name: str) -> None:
         self._field_name = name
         self._clim = None
-        self.node_mesh = None  # force un setup complet au prochain update
+        self.node_mesh = None
+        self._node_source = None  # force un setup complet au prochain update
 
     def _on_edges_toggled(self, checked: bool) -> None:
         if self.edge_actor is not None:
@@ -269,9 +325,42 @@ class ViewportGraph(Viewport):
             )
         self.plotter.render()
 
+    def _on_fade_toggled(self, checked: bool) -> None:
+        """Active/désactive le fondu à l'équilibre.
+
+        L'opacité par-nœud n'est attachée au mesh qu'à la création de
+        l'actor (passée via ``opacity="alpha"``). On ne peut pas
+        simplement l'activer/désactiver sur un actor existant — on force
+        donc un rebuild complet au prochain :meth:`update_frame` en
+        invalidant le mesh courant.
+        """
+        self._fade_at_equilibrium = checked
+
+        # Active/désactive le depth peeling pour un bon z-ordering
+        # des points semi-transparents.
+        try:
+            if checked:
+                self.plotter.enable_depth_peeling(number_of_peels=4)
+            else:
+                self.plotter.disable_depth_peeling()
+        except Exception:
+            pass
+
+        # Force un setup complet au prochain update_frame : on a besoin
+        # de recréer l'actor avec (ou sans) le paramètre opacity="alpha".
+        self.node_mesh = None
+        self._node_source = None
+        self.plotter.render()
+
     def _on_point_size_changed(self, value: int) -> None:
         self._point_size = int(value)
-        if self.node_actor is not None:
+        # En mode glyph, la taille est bakée dans la géométrie des sphères :
+        # on force un rebuild complet au prochain update_frame. En mode
+        # points plats, on peut re-seter la taille directement.
+        if self._node_render_mode == "glyph":
+            self.node_mesh = None
+            self._node_source = None
+        elif self.node_actor is not None:
             try:
                 self.node_actor.GetProperty().SetPointSize(self._point_size)
                 self.plotter.render()
@@ -288,6 +377,46 @@ class ViewportGraph(Viewport):
         if self._field_name == "R":
             return state.R
         return state.delta()
+
+    def _compute_alpha(self, state, n: int) -> np.ndarray:
+        """Opacité par nœud.
+
+        Si le fondu à l'équilibre est désactivé, renvoie un tableau de 1.
+        Sinon, utilise ``|δ| = |R - R₀|`` comme indicateur d'activité :
+        un nœud au repos (δ ≈ 0) devient presque transparent, laissant
+        voir à travers lui les phénomènes internes. La transformation
+        est une racine carrée (γ = 0.5) pour mettre en valeur les
+        petites déviations sans écraser les grandes.
+
+        Parameters
+        ----------
+        state:
+            État courant du simulateur.
+        n:
+            Nombre de nœuds attendus (sécurité).
+        """
+        if not self._fade_at_equilibrium:
+            return np.ones(n, dtype=np.float64)
+
+        try:
+            delta = np.asarray(state.delta(), dtype=np.float64).ravel()
+        except Exception:
+            return np.ones(n, dtype=np.float64)
+
+        if delta.size != n:
+            return np.ones(n, dtype=np.float64)
+
+        dev = np.abs(delta)
+        dev_max = float(dev.max())
+        if dev_max < 1e-12:
+            # Tout le champ est à l'équilibre : on laisse faiblement visible.
+            return np.full(n, 0.05, dtype=np.float64)
+
+        # γ = 0.5 : √ rehausse les faibles déviations.
+        alpha = np.sqrt(dev / dev_max)
+        # Plancher à 3 % pour ne pas faire disparaître complètement
+        # le "fond" du graphe.
+        return np.clip(alpha, 0.03, 1.0)
 
     def closeEvent(self, event):
         self.plotter.close()
